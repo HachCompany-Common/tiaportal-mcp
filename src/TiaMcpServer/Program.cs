@@ -48,7 +48,8 @@ namespace TiaMcpServer
             // Ensure user is in user group 'Siemens TIA Openness'
             if (await Openness.IsUserInGroup())
             {
-                await RunStdioHost(options);
+                // Lab patch: in TCP mode serve clients one after another, keeping the Portal (and a headless TIA) alive.
+                do { await RunStdioHost(options); } while (options.TcpPort != null);
             }
             else
             {
@@ -165,7 +166,7 @@ namespace TiaMcpServer
                                   "available. Their changes stay in memory until 'SaveProject' (or 'SaveSession')."
                                 : string.Empty);
                     })
-                    .WithStdioServerTransport()
+                    .WithLabTransport(LabTransport.Accept(options?.TcpPort))
                     .WithRequestFilters(filters =>
                     {
                         filters.AddCallToolFilter(PortalSelection.Filter);
@@ -178,7 +179,7 @@ namespace TiaMcpServer
                     .WithPrompts((IEnumerable<Type>)new[] { typeof(McpPrompts) });
 
                 // Register the Portal service for dependency injection
-                builder.Services.AddSingleton<Portal>();
+                if (options?.TcpPort != null) builder.Services.AddSingleton<Portal>(LabTransport.SharedPortal); else builder.Services.AddSingleton<Portal>();
 
                 var host = builder.Build();
 

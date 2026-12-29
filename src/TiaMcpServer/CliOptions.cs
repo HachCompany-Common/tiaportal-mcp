@@ -6,6 +6,8 @@ namespace TiaMcpServer
     {
         public int? TiaMajorVersion { get; set; }
         public int? Logging { get; set; } // "stdio" or "http"
+        public int? TcpPort { get; set; } // lab patch: serve MCP on 127.0.0.1:<port> instead of stdio
+        public bool Headless { get; set; } // lab patch: start TIA Portal without UI when none is running
         public bool Doctor { get; set; } // print environment diagnostics and exit
         public bool AllowWrite { get; set; } // register the project-mutating tools
         public string? ProjectPath { get; set; } // preset for the 'path' tool argument (project file)
@@ -92,6 +94,18 @@ namespace TiaMcpServer
                     case "--force-presets":
                         ReadFlag(args, ref i);
                         options.UsedDeprecatedForcePresets = true;
+                        break;
+
+                    case "--headless":
+                        options.Headless = true;
+                        break;
+
+                    case "--tcp":
+                        if (i + 1 < args.Length && int.TryParse(args[i + 1], out int port))
+                        {
+                            options.TcpPort = port;
+                            i++;
+                        }
                         break;
 
                     case "-logging":

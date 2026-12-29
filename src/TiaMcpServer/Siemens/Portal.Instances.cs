@@ -175,7 +175,7 @@ namespace TiaMcpServer.Siemens
             }
             else
             {
-                var started = new TiaPortal(TiaPortalMode.WithUserInterface);
+                var started = new TiaPortal(CliOptions.Current.Headless ? TiaPortalMode.WithoutUserInterface : TiaPortalMode.WithUserInterface);
 
                 return Register(started.GetCurrentProcess().Id, started);
             }
