@@ -18,6 +18,8 @@ using Siemens.Engineering.Download;
 using Siemens.Engineering.Download.Configurations;
 using Siemens.Engineering.HW;
 using Siemens.Engineering.HW.Features;
+using Siemens.Engineering.Online;
+using Siemens.Engineering.Online.Configurations;
 using Siemens.Engineering.Compiler;
 using Siemens.Engineering.Connection;
 using Siemens.Engineering.Umac;
@@ -218,10 +220,27 @@ namespace TiaMcpServer.Siemens
             var seen = new List<string>();
             var unhandled = new List<string>();
             var secret = string.IsNullOrEmpty(passwordFile) ? null : LabReadSecret(passwordFile);
-            DownloadResult result = provider.Download(targetIf,
-                pre => LabPreDownload(pre, secret, seen, unhandled),
-                post => LabPostDownload(post, seen, unhandled),
-                DownloadOptions.Hardware | DownloadOptions.Software);
+            var legitimation = new List<string>();
+            OnlineConfigurationDelegate onLegitimation = c => LabOnlineLegitimation(c, secret, legitimation);
+            provider.Configuration.OnlineLegitimation += onLegitimation;
+            DownloadResult result;
+            try
+            {
+                result = provider.Download(targetIf,
+                    pre => LabPreDownload(pre, secret, seen, unhandled),
+                    post => LabPostDownload(post, seen, unhandled),
+                    DownloadOptions.Hardware | DownloadOptions.Software);
+            }
+            catch (Exception ex)
+            {
+                throw new PortalException(PortalErrorCode.InvalidState,
+                    $"Download failed: {ex.Message.Trim()} | online questions answered: [{string.Join("; ", legitimation)}]" +
+                    $" | pre-download: [{string.Join("; ", seen)}] | unhandled: [{string.Join("; ", unhandled)}]");
+            }
+            finally
+            {
+                provider.Configuration.OnlineLegitimation -= onLegitimation;
+            }
 
             var messages = new JsonArray();
             LabCollect(result.Messages, messages, 0);
@@ -230,6 +249,7 @@ namespace TiaMcpServer.Siemens
                 ["state"] = result.State.ToString(),
                 ["errorCount"] = result.ErrorCount,
                 ["warningCount"] = result.WarningCount,
+                ["onlineQuestions"] = new JsonArray(legitimation.Select(s => (JsonNode)JsonValue.Create(s)!).ToArray()),
                 ["configurations"] = new JsonArray(seen.Select(s => (JsonNode)JsonValue.Create(s)!).ToArray()),
                 ["unhandled"] = new JsonArray(unhandled.Select(s => (JsonNode)JsonValue.Create(s)!).ToArray()),
                 ["messages"] = messages
@@ -251,6 +271,34 @@ namespace TiaMcpServer.Siemens
                 case PlcMasterSecretPassword s when secret != null: s.SetPassword(secret); break;
                 case UserManagementDownload s: s.CurrentSelection = UserManagementPreDownloadSelections.DownloadAllUserManagementDataResetToProject; break;
                 default: unhandled.Add(c.GetType().Name + ": " + c.Message); break;
+            }
+        }
+
+        // Answers what the CPU asks while the connection is set up, which the GUI would show as dialogs: trust its TLS
+        // certificate (trust on first use; the fingerprint is reported so it can be checked), log in as the anonymous
+        // user, and give a password from the password file when one is asked for.
+        private static void LabOnlineLegitimation(OnlineConfiguration c, SecureString? secret, List<string> log)
+        {
+            switch (c)
+            {
+                case TlsVerificationConfiguration t:
+                    var cert = t.Certificates.Count > 0 ? t.Certificates[0].Certificate : null;
+                    log.Add($"TLS certificate of '{t.PlcName}' ({t.CurrentSelection}): subject '{cert?.Subject}', " +
+                            $"SHA1 {cert?.Thumbprint}, valid to {cert?.NotAfter:yyyy-MM-dd} -> Trusted");
+                    t.CurrentSelection = TlsVerificationConfigurationSelection.Trusted;
+                    break;
+                case OnlineAuthenticationConfiguration a:
+                    var types = string.Join(",", a.GetSupportedAuthenticationTypes().Select(x => x.CurrentUserType));
+                    a.OnlineCredentials.Type = UserType.AnonymousUser;
+                    log.Add($"Login (supported: {types}) -> AnonymousUser");
+                    break;
+                case OnlinePasswordConfiguration p when secret != null:
+                    p.SetPassword(secret);
+                    log.Add($"{c.GetType().Name} -> password from file");
+                    break;
+                default:
+                    log.Add($"{c.GetType().Name}: not answered");
+                    break;
             }
         }
 
