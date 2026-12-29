@@ -3,7 +3,6 @@ using Siemens.Engineering;
 using Siemens.Engineering.HW;
 using Siemens.Engineering.HW.Features;
 using Siemens.Engineering.Hmi;
-using Siemens.Engineering.HmiUnified;
 using Siemens.Engineering.Multiuser;
 using Siemens.Engineering.SW;
 using Siemens.Engineering.SW.Types;
@@ -806,11 +805,12 @@ namespace TiaMcpServer.Siemens
 
         private bool TryGetUnifiedSoftware(StringBuilder sb, DeviceItem deviceItem, List<bool> ancestorStates, SoftwareContainer? softwareContainer, bool hasSoftware)
         {
-            if (softwareContainer?.Software is HmiSoftware hmiSoftware)
+            // Lab fork: built without the WinCC Unified Openness assembly (STEP 7-only install).
+            if (false && softwareContainer?.Software != null)
             {
                 var hasOtherItems = (deviceItem.Items != null && deviceItem.Items.Count > 0) ||
                                     (deviceItem.DeviceItems != null && deviceItem.DeviceItems.Count > 0);
-                sb.AppendLine($"{GetTreePrefix(ancestorStates, !hasOtherItems && !hasSoftware)}HmiSoftware: {hmiSoftware.Name} [HMI Program]");
+                sb.AppendLine($"{GetTreePrefix(ancestorStates, !hasOtherItems && !hasSoftware)}HmiSoftware: {softwareContainer!.Software.Name} [HMI Program]");
                 hasSoftware = true;
             }
 
