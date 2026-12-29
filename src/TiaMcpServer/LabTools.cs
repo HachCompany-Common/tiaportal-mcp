@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Security;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,7 @@ using Siemens.Engineering.HW;
 using Siemens.Engineering.HW.Features;
 using Siemens.Engineering.Compiler;
 using Siemens.Engineering.Connection;
+using Siemens.Engineering.Umac;
 using TiaMcpServer.Siemens;
 using SdkMcpServer = global::ModelContextProtocol.Server.McpServer;
 
@@ -123,6 +125,71 @@ namespace TiaMcpServer.Siemens
             }
         }
 
+        public string LabConfidentialData(string deviceName, string action, string passwordFile)
+        {
+            var configurator = LabCpu(deviceName).GetService<PlcMasterSecretConfigurator>()
+                ?? throw new PortalException(PortalErrorCode.InvalidState, $"'{deviceName}' has no confidential-data protection setting.");
+            switch (action.ToLowerInvariant())
+            {
+                case "status": break;
+                case "protect": configurator.Protect(LabReadSecret(passwordFile)); break;
+                case "unprotect": configurator.Unprotect(); break;
+                default: throw new PortalException(PortalErrorCode.InvalidParams, $"Unknown action '{action}': use status, protect or unprotect.");
+            }
+            return configurator.MasterSecretConfiguration.ToString();
+        }
+
+        // Reads a password from a file on this host, so it never travels in a tool argument. First line, trimmed.
+        private static SecureString LabReadSecret(string passwordFile)
+        {
+            if (string.IsNullOrEmpty(passwordFile) || !File.Exists(passwordFile))
+                throw new PortalException(PortalErrorCode.NotFound, $"Password file '{passwordFile}' not found on the TIA Portal host.");
+            var secret = new SecureString();
+            foreach (var c in File.ReadAllLines(passwordFile).FirstOrDefault()?.Trim() ?? "") secret.AppendChar(c);
+            if (secret.Length == 0) throw new PortalException(PortalErrorCode.InvalidParams, $"Password file '{passwordFile}' is empty.");
+            secret.MakeReadOnly();
+            return secret;
+        }
+
+        public JsonObject LabAnonymousFullAccess(string deviceName, string roleName)
+        {
+            var umac = LabProject().GetService<UmacConfigurator>()
+                ?? throw new PortalException(PortalErrorCode.NotSupported, "This project offers no user management.");
+            // Where the UMAC view of a device hangs is not documented; look on the device, its items and the PLC software.
+            var station = LabDevice(deviceName);
+            var providers = new List<IEngineeringServiceProvider> { station };
+            providers.AddRange(LabItems(station.DeviceItems));
+            if (LabCpu(deviceName).GetService<SoftwareContainer>()?.Software is IEngineeringServiceProvider sw) providers.Add(sw);
+            var device = providers.Select(p => p.GetService<UmacDevice>()).FirstOrDefault(d => d != null)
+                ?? throw new PortalException(PortalErrorCode.NotSupported,
+                    $"'{deviceName}' takes no runtime rights. System roles: {string.Join(", ", umac.SystemRoles.Select(r => r.Name))}");
+            var rights = device.AvailableDeviceFunctionRights.ToList();
+            var full = rights.FirstOrDefault(r => LabIsFullAccess(r.Name) || LabIsFullAccess(r.Identifier))
+                ?? throw new PortalException(PortalErrorCode.NotFound,
+                    $"No 'Full access' right on '{deviceName}'. Rights offered: {string.Join(", ", rights.Select(r => r.Name))}");
+
+            var role = umac.CustomRoles.Find(roleName) ?? umac.CustomRoles.Create(roleName, "Lab: full runtime access for anonymous users");
+            if (!role.GetAssignedDeviceFunctionRights(device).Any(r => r.Identifier == full.Identifier))
+                role.AssignDeviceFunctionRight(device, full);
+            umac.ActivateAnonymousUser();
+            var anonymous = umac.AnonymousUser;
+            if (anonymous.Roles.Find(roleName) == null) anonymous.Roles.Add(role);
+            return new JsonObject
+            {
+                ["anonymousUser"] = anonymous.Name,
+                ["active"] = anonymous.IsActive,
+                ["role"] = role.Name,
+                ["right"] = full.Name
+            };
+        }
+
+        private static bool LabIsFullAccess(string? text) =>
+            text != null && text.Replace(" ", "").IndexOf("FullAccess", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        private DeviceItem LabCpu(string deviceName) =>
+            LabItems(LabDevice(deviceName).DeviceItems).FirstOrDefault(i => i.GetService<SoftwareContainer>() != null)
+                ?? throw new PortalException(PortalErrorCode.NotFound, $"'{deviceName}' has no CPU.");
+
         public List<JsonObject> LabDownloadTargets(string deviceName)
         {
             var configuration = LabDownloadProvider(deviceName).Configuration;
@@ -140,7 +207,7 @@ namespace TiaMcpServer.Siemens
             return rows;
         }
 
-        public JsonObject LabDownload(string deviceName, string mode, string pcInterface, int pcInterfaceNumber, string target)
+        public JsonObject LabDownload(string deviceName, string mode, string pcInterface, int pcInterfaceNumber, string target, string passwordFile)
         {
             var provider = LabDownloadProvider(deviceName);
             var pc = provider.Configuration.Modes.Find(mode)?.PcInterfaces.Find(pcInterface, pcInterfaceNumber)
@@ -150,8 +217,9 @@ namespace TiaMcpServer.Siemens
 
             var seen = new List<string>();
             var unhandled = new List<string>();
+            var secret = string.IsNullOrEmpty(passwordFile) ? null : LabReadSecret(passwordFile);
             DownloadResult result = provider.Download(targetIf,
-                pre => LabPreDownload(pre, seen, unhandled),
+                pre => LabPreDownload(pre, secret, seen, unhandled),
                 post => LabPostDownload(post, seen, unhandled),
                 DownloadOptions.Hardware | DownloadOptions.Software);
 
@@ -169,8 +237,8 @@ namespace TiaMcpServer.Siemens
         }
 
         // Answers the pre-download questions TIA would show in its dialog: stop the CPU, download consistently,
-        // overwrite system data. Anything not listed is recorded and left at TIA's default, which blocks the download.
-        private static void LabPreDownload(DownloadConfiguration c, List<string> seen, List<string> unhandled)
+        // overwrite system data, give the confidential-data password when a file was named, and make the project's users and roles the CPU's. Anything not listed is recorded and left at TIA's default, which blocks the download.
+        private static void LabPreDownload(DownloadConfiguration c, SecureString? secret, List<string> seen, List<string> unhandled)
         {
             seen.Add(c.GetType().Name);
             switch (c)
@@ -180,6 +248,8 @@ namespace TiaMcpServer.Siemens
                 case OverwriteSystemData s: s.CurrentSelection = OverwriteSystemDataSelections.Overwrite; break;
                 case AlarmTextLibrariesDownload s: s.CurrentSelection = AlarmTextLibrariesDownloadSelections.ConsistentDownload; break;
                 case CheckBeforeDownload s: s.Checked = true; break;
+                case PlcMasterSecretPassword s when secret != null: s.SetPassword(secret); break;
+                case UserManagementDownload s: s.CurrentSelection = UserManagementPreDownloadSelections.DownloadAllUserManagementDataResetToProject; break;
                 default: unhandled.Add(c.GetType().Name + ": " + c.Message); break;
             }
         }
@@ -338,6 +408,27 @@ namespace TiaMcpServer.ModelContextProtocol
             return LabRun("LabCompileDevice", () => Portal.LabCompileDevice(deviceName), write: false);
         }
 
+        [McpServerTool(Name = "LabConfidentialData", Title = "Confidential PLC data protection (lab)", Destructive = true, OpenWorld = false),
+         Description("Show or set how a CPU protects its confidential configuration data (keys, certificates). S7-1500 firmware 3.1 and later will not compile without a setting. 'protect' reads the password from a file on the TIA Portal host so it never appears in a tool call; 'unprotect' selects protection without a password")]
+        public static JsonObject LabConfidentialData(
+            [Description("deviceName: CPU device name")] string deviceName,
+            [Description("action: status, protect or unprotect")] string action,
+            [Description("passwordFile: for protect, path of a file on the TIA Portal host whose first line is the password")] string passwordFile = "")
+        {
+            var write = !string.Equals(action, "status", StringComparison.OrdinalIgnoreCase);
+            return LabRun("LabConfidentialData", () => new JsonObject { ["state"] = Portal.LabConfidentialData(deviceName, action, passwordFile), ["meta"] = OkMeta() }, write);
+        }
+
+        [WriteTool]
+        [McpServerTool(Name = "LabAnonymousFullAccess", Title = "Anonymous full access (lab)", Destructive = true, OpenWorld = false),
+         Description("Give a CPU the firmware 4.x equivalent of 'no protection': activate the anonymous user and give it a role holding the CPU's 'Full access' runtime right. Anyone who can reach the CPU can then go online, download and stop it without logging in. For lab rigs only")]
+        public static JsonObject LabAnonymousFullAccess(
+            [Description("deviceName: CPU device name")] string deviceName,
+            [Description("roleName: custom role to create or reuse")] string roleName = "LabFullAccess")
+        {
+            return LabRun("LabAnonymousFullAccess", () => { var r = Portal.LabAnonymousFullAccess(deviceName, roleName); r["meta"] = OkMeta(); return r; });
+        }
+
         [McpServerTool(Name = "LabDownloadTargets", Title = "List download targets (lab)", ReadOnly = true, OpenWorld = false),
          Description("List the connection modes, PG/PC interfaces and target interfaces available for downloading to a CPU. Offline; changes nothing")]
         public static JsonObject LabDownloadTargets([Description("deviceName: CPU device name")] string deviceName)
@@ -356,7 +447,8 @@ namespace TiaMcpServer.ModelContextProtocol
             [Description("pcInterface: PG/PC interface name from 'LabDownloadTargets'")] string pcInterface,
             [Description("pcInterfaceNumber: PG/PC interface number from 'LabDownloadTargets'")] int pcInterfaceNumber,
             [Description("target: target interface name from 'LabDownloadTargets'")] string target,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            [Description("passwordFile: optional file on the TIA Portal host holding the confidential-data password, answered if the download asks for it")] string passwordFile = "")
         {
             WritePolicy.EnsureEnabled("LabDownload");
             var answer = await server.ElicitAsync(new ElicitRequestParams
@@ -382,7 +474,7 @@ namespace TiaMcpServer.ModelContextProtocol
             if (!accepted)
                 return new JsonObject { ["state"] = "Declined", ["message"] = "Download not confirmed; nothing was sent to the CPU." };
 
-            return LabRun("LabDownload", () => Portal.LabDownload(deviceName, mode, pcInterface, pcInterfaceNumber, target), write: false);
+            return LabRun("LabDownload", () => Portal.LabDownload(deviceName, mode, pcInterface, pcInterfaceNumber, target, passwordFile), write: false);
         }
 
         private static T LabRun<T>(string toolName, Func<T> body, bool write = true)

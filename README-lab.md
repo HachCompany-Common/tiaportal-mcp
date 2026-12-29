@@ -109,6 +109,8 @@ Notes:
 | `LabConnectDpSlave` | yes | Puts a master and a slave on one PROFIBUS subnet and DP master system |
 | `LabPlugModule` | yes | Plugs a module into a slot, e.g. a GSD I/O module into a DP slave (plug in slot order) |
 | `LabCompileDevice` | no | Compiles a CPU's station: hardware, DP slaves and software (`TiaCompile` is software only) |
+| `LabConfidentialData` | yes | Shows or sets the protection of the CPU's confidential configuration data; reads the password from a file |
+| `LabAnonymousFullAccess` | yes | Activates the anonymous user with the CPU's "Full access" runtime right (lab rigs only) |
 | `LabDownloadTargets` | no | Lists the download modes, PG/PC interfaces and targets for a device |
 | `LabDownload` | yes | Downloads hardware and software to a CPU |
 
@@ -117,6 +119,18 @@ Tools that write need `--allow-write`.
 **`LabDownload` always asks first.** It stops the CPU, so before it starts it sends an MCP elicitation that the
 human must answer with "Yes, download and stop the CPU". Declined, cancelled, or a client without elicitation
 support: nothing is downloaded. No option turns this off.
+
+### S7-1500 firmware 3.1 and later: two settings before the first compile
+
+- **Confidential configuration data** must be protected with a password, or the compile fails; the "without
+  password" setting is rejected. `LabConfidentialData` with `action: protect` reads the password from a file on the
+  TIA Portal host (first line), so it never appears in a tool call. Keep the file readable only by the server's
+  user. The first download writes the password to the CPU; `LabDownload` takes the same file as `passwordFile` and
+  answers the CPU's prompt with it. Keep a copy: a replacement CPU or a wiped memory card needs it.
+- **At least one user must hold the "Full access" runtime right** (firmware 4.x user management). On a lab rig,
+  `LabAnonymousFullAccess` gives it to the anonymous user, the equivalent of the old "no protection" level: anyone
+  who can reach the CPU can download to it and stop it. TIA compiles this with a warning that it is for testing
+  only. `LabDownload` makes the project's users and roles the CPU's.
 
 Openness has no API for installing GSD files: install a GSD once in the TIA Portal GUI (Options > Manage general
 station description files), and `LabFindCatalog` finds it from then on.
