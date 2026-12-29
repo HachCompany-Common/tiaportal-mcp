@@ -65,3 +65,6 @@
 *.fsproj text
 *.dbproj text
 *.sln text eol=crlf
+
+# Lab fork: the smoke-test client runs on Linux; a CRLF shebang would break ./mcpc.py.
+lab/*.py text eol=lf

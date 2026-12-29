@@ -3,3 +3,8 @@ export/
 .gemini/
 .claude/
 .github/
+# Lab fork: build output and the Siemens Openness assemblies, which must never be committed.
+bin/
+obj/
+openness-v21/
+Siemens.Engineering*.dll
