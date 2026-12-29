@@ -17,6 +17,7 @@ using Siemens.Engineering.Download;
 using Siemens.Engineering.Download.Configurations;
 using Siemens.Engineering.HW;
 using Siemens.Engineering.HW.Features;
+using Siemens.Engineering.Compiler;
 using Siemens.Engineering.Connection;
 using TiaMcpServer.Siemens;
 using SdkMcpServer = global::ModelContextProtocol.Server.McpServer;
@@ -80,6 +81,46 @@ namespace TiaMcpServer.Siemens
                 ?? throw new PortalException(PortalErrorCode.InvalidState, $"'{slaveName}' has no DP slave connector.");
             if (connector.ConnectedToIoSystem == null) connector.ConnectToIoSystem(ioSystem);
             return $"{slaveName} on {subnet.Name} at address {slaveAddress}, master system {ioSystem.Name}";
+        }
+
+        public string LabPlugModule(string deviceName, string typeIdentifier, string name, int slot)
+        {
+            var device = LabDevice(deviceName);
+            // A GSD slave takes its modules on the head item, not on the device; plug into the first item that accepts.
+            var host = LabItems(device.DeviceItems).FirstOrDefault(i => i.CanPlugNew(typeIdentifier, name, slot))
+                ?? throw new PortalException(PortalErrorCode.InvalidState,
+                    $"No item of '{deviceName}' accepts '{typeIdentifier}' in slot {slot} (slot taken, or wrong module for this device).");
+            var item = host.PlugNew(typeIdentifier, name, slot);
+            return $"{deviceName} slot {slot}: {item.Name} ({typeIdentifier})";
+        }
+
+        public JsonObject LabCompileDevice(string deviceName)
+        {
+            // Compiling the CPU item compiles the station: hardware configuration, its DP slaves, and the software.
+            var cpu = LabItems(LabDevice(deviceName).DeviceItems).FirstOrDefault(i => i.GetService<SoftwareContainer>() != null)
+                ?? throw new PortalException(PortalErrorCode.NotFound, $"'{deviceName}' has no CPU.");
+            var compilable = cpu.GetService<ICompilable>()
+                ?? throw new PortalException(PortalErrorCode.InvalidState, $"'{deviceName}' cannot be compiled.");
+            var result = compilable.Compile();
+            var messages = new JsonArray();
+            LabCollectCompile(result.Messages, messages, 0);
+            return new JsonObject
+            {
+                ["state"] = result.State.ToString(),
+                ["errorCount"] = result.ErrorCount,
+                ["warningCount"] = result.WarningCount,
+                ["messages"] = messages
+            };
+        }
+
+        private static void LabCollectCompile(CompilerResultMessageComposition list, JsonArray into, int depth)
+        {
+            foreach (CompilerResultMessage m in list)
+            {
+                if (m.State != CompilerResultState.Success || depth < 2)
+                    into.Add(new JsonObject { ["depth"] = depth, ["state"] = m.State.ToString(), ["path"] = m.Path, ["message"] = m.Description });
+                LabCollectCompile(m.Messages, into, depth + 1);
+            }
         }
 
         public List<JsonObject> LabDownloadTargets(string deviceName)
@@ -276,6 +317,25 @@ namespace TiaMcpServer.ModelContextProtocol
             [Description("subnetName: subnet name when one has to be created")] string subnetName = "PROFIBUS_1")
         {
             return LabRun("LabConnectDpSlave", () => new JsonObject { ["result"] = Portal.LabConnectDpSlave(masterName, slaveName, slaveAddress, subnetName), ["meta"] = OkMeta() });
+        }
+
+        [WriteTool]
+        [McpServerTool(Name = "LabPlugModule", Title = "Plug module (lab)", Destructive = true, OpenWorld = false),
+         Description("Plug a module into a slot of a device, e.g. an I/O module from a GSD (type identifier 'GSD:<file>/M/<n>' from 'LabFindCatalog') into a DP slave. For a DP slave the order of modules is part of the configuration the slave checks, so plug them in slot order")]
+        public static JsonObject LabPlugModule(
+            [Description("deviceName: device to plug into, e.g. a DP slave")] string deviceName,
+            [Description("typeIdentifier: module type identifier from 'LabFindCatalog'")] string typeIdentifier,
+            [Description("name: name for the new module")] string name,
+            [Description("slot: slot number; DP slave modules start at 1")] int slot)
+        {
+            return LabRun("LabPlugModule", () => new JsonObject { ["result"] = Portal.LabPlugModule(deviceName, typeIdentifier, name, slot), ["meta"] = OkMeta() });
+        }
+
+        [McpServerTool(Name = "LabCompileDevice", Title = "Compile station (lab)", ReadOnly = false, Destructive = false, OpenWorld = false),
+         Description("Compile a CPU's station: hardware configuration including its DP slaves, and its software. 'TiaCompile' compiles software only")]
+        public static JsonObject LabCompileDevice([Description("deviceName: CPU device name")] string deviceName)
+        {
+            return LabRun("LabCompileDevice", () => Portal.LabCompileDevice(deviceName), write: false);
         }
 
         [McpServerTool(Name = "LabDownloadTargets", Title = "List download targets (lab)", ReadOnly = true, OpenWorld = false),

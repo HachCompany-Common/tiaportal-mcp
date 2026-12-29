@@ -46,10 +46,11 @@ user must be in the `Siemens TIA Openness` group.
 1. Once, in an elevated PowerShell on the host (the defaults are shown):
 
    ```powershell
-   .\lab\install-task.ps1 -Dir C:\tia-mcp -Task tia-mcp -Port 8765 -AllowWrite
+   powershell -ExecutionPolicy Bypass -File .\lab\install-task.ps1 -Dir C:\tia-mcp -Task tia-mcp -Port 8765 -AllowWrite
    ```
 
-   Copy the build output folder into `-Dir` the first time.
+   Windows refuses to run scripts by default, hence `-ExecutionPolicy Bypass`. Copy the build output folder into
+   `-Dir` the first time.
 
 2. After every build, from the build machine:
 
@@ -106,6 +107,8 @@ Notes:
 | `LabAddDevice` | yes | Adds a device from a catalog type identifier |
 | `LabSetNodeAddress` | yes | Sets an Ethernet IP/mask or a PROFIBUS address on a device interface |
 | `LabConnectDpSlave` | yes | Puts a master and a slave on one PROFIBUS subnet and DP master system |
+| `LabPlugModule` | yes | Plugs a module into a slot, e.g. a GSD I/O module into a DP slave (plug in slot order) |
+| `LabCompileDevice` | no | Compiles a CPU's station: hardware, DP slaves and software (`TiaCompile` is software only) |
 | `LabDownloadTargets` | no | Lists the download modes, PG/PC interfaces and targets for a device |
 | `LabDownload` | yes | Downloads hardware and software to a CPU |
 
