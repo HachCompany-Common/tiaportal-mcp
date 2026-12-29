@@ -8,3 +8,4 @@ bin/
 obj/
 openness-v21/
 Siemens.Engineering*.dll
+__pycache__/
